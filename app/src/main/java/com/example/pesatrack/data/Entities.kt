@@ -15,13 +15,17 @@ import androidx.room.PrimaryKey
 data class TransactionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     @ColumnInfo(name = "tx_id") val txId: String,
-    val provider: String,                 // "MPESA" | "AIRTEL"
-    val direction: String,                // "IN" | "OUT" | "REVERSAL" | "UNKNOWN"
+    val provider: String,                                    // "MPESA" | "AIRTEL"
+    val direction: String,                                   // "IN" | "OUT" | "TRANSFER_OUT" | "UNKNOWN"
+    val channel: String = "UNKNOWN",                         // "SEND" | "PAYBILL" | "TILL" | "BUNDLE" | "AIRTEL" | "BANK" | "UNKNOWN"
     @ColumnInfo(name = "amount_cents") val amountCents: Long,
     @ColumnInfo(name = "fee_cents") val feeCents: Long = 0L,
     val counterparty: String,
     @ColumnInfo(name = "balance_cents") val balanceCents: Long? = null,
     @ColumnInfo(name = "category_id") val categoryId: Long? = null,
+    @ColumnInfo(name = "custom_tag") val customTag: String? = null,
+    @ColumnInfo(name = "is_internal_transfer") val isInternalTransfer: Boolean = false,
+    @ColumnInfo(name = "transfer_group_id") val transferGroupId: String? = null,
     @ColumnInfo(name = "needs_tagging") val needsTagging: Boolean = true,
     @ColumnInfo(name = "raw_body_hash") val rawBodyHash: String,
     @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long
@@ -45,4 +49,11 @@ data class MerchantRuleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     @ColumnInfo(name = "match_key") val matchKey: String,
     @ColumnInfo(name = "category_id") val categoryId: Long
+)
+
+@Entity(tableName = "own_lines")
+data class OwnLineEntity(
+    @PrimaryKey val normalizedSuffix: String, // Last 9 digits, e.g. "712345678" or "118313899"
+    val rawPhone: String,
+    val provider: String                    // "MPESA" | "AIRTEL"
 )
