@@ -47,6 +47,8 @@ import com.example.pesatrack.data.MerchantRuleEntity
 import com.example.pesatrack.data.OwnLineEntity
 import com.example.pesatrack.data.TransactionEntity
 import com.example.pesatrack.parser.HybridTransactionParser
+import com.example.pesatrack.parser.TagParser
+import com.example.pesatrack.ui.HistoryAndRollupsScreen
 import com.example.pesatrack.ui.LedgerScreen
 import com.example.pesatrack.ui.ReviewSmsItem
 import kotlinx.coroutines.launch
@@ -127,6 +129,7 @@ private fun PesaTrackApp(db: AppDatabase) {
     }
 
     var showTester by remember { mutableStateOf(true) }
+    var showHistoryScreen by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
     var smsInput by remember { mutableStateOf("") }
     var lineInput by remember { mutableStateOf("") }
@@ -145,7 +148,8 @@ private fun PesaTrackApp(db: AppDatabase) {
             "Bills",
             "Eating out",
             "Airtime & data",
-            "Fuel"
+            "Fuel",
+            "Miscellaneous"
         ).forEach { name ->
             dao.insertCategory(CategoryEntity(name = name))
         }
@@ -155,151 +159,159 @@ private fun PesaTrackApp(db: AppDatabase) {
         }
     }
 
-    Column {
-        if (showTester) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Read: ${if (readSmsGranted) "ON" else "OFF"} · Live: ${if (smsGranted) "ON" else "OFF"} · Alerts: ${if (notifGranted) "ON" else "OFF"}",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        if (!readSmsGranted || !smsGranted || !notifGranted) {
-                            TextButton(onClick = { requestSmsPermissions() }) {
-                                Text("Grant")
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = lineInput,
-                            onValueChange = { lineInput = it },
-                            label = { Text("My Safaricom / Airtel #") },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true
-                        )
-                        Button(onClick = {
-                            val suffix = HybridTransactionParser.normalizePhoneSuffix(lineInput)
-                            if (suffix == null) {
-                                status = "Enter a valid 9+ digit phone number"
-                            } else {
-                                val provider = if (lineInput.trim().startsWith("01") || lineInput.contains("airtel", true)) "AIRTEL" else "MPESA"
-                                scope.launch {
-                                    dao.upsertOwnLine(OwnLineEntity(suffix, lineInput.trim(), provider))
-                                    status = "Saved own line ending $suffix"
-                                    lineInput = ""
-                                }
-                            }
-                        }) {
-                            Text("Add")
-                        }
-                    }
-
-                    if (ownLines.isNotEmpty()) {
-                        Text("Own lines: ${ownLines.joinToString { it.rawPhone }}")
-                    }
-
-                    OutlinedTextField(
-                        value = smsInput,
-                        onValueChange = { smsInput = it },
-                        label = { Text("Test paste (1 SMS)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            val raw = smsInput.trim()
-                            if (raw.isEmpty()) return@Button
-                            scope.launch {
-                                val parsed = HybridTransactionParser.parse(
-                                    providerHint = "MPESA",
-                                    rawBody = raw,
-                                    ownLineSuffixes = ownSuffixes
-                                )
-                                if (parsed == null) {
-                                    reviewQueue.add(0, ReviewSmsItem(System.currentTimeMillis(), raw))
-                                    status = "Sent to Needs review"
-                                } else {
-                                    val ruleCatId = dao.findCategoryForMerchant(parsed.counterparty.lowercase())
-                                    val toSave = if (ruleCatId != null && !parsed.isInternalTransfer) {
-                                        parsed.copy(categoryId = ruleCatId, needsTagging = false, isHistoricalImport = false)
-                                    } else {
-                                        parsed.copy(isHistoricalImport = false)
-                                    }
-                                    val inserted = dao.insertIgnore(toSave)
-                                    status = when {
-                                        inserted == -1L -> "Duplicate ${parsed.txId}"
-                                        parsed.isInternalTransfer -> "Saved SELF-TRANSFER ${parsed.txId} (excluded from Out)"
-                                        else -> "Saved ${parsed.txId}"
-                                    }
-                                    smsInput = ""
-                                }
-                            }
-                        }) { Text("Parse") }
-
-                        OutlinedButton(
-                            enabled = !isImporting,
-                            onClick = {
-                                if (!readSmsGranted) {
-                                    requestSmsPermissions()
-                                    status = "Grant READ_SMS first to import inbox history"
-                                    return@OutlinedButton
-                                }
-                                scope.launch {
-                                    isImporting = true
-                                    status = "Scanning SMS inbox..."
-                                    try {
-                                        val res = InboxBackfillImporter.importInbox(
-                                            context = context,
-                                            dao = dao,
-                                            ownLineSuffixes = ownSuffixes
-                                        )
-                                        status = "Imported ${res.imported} (${res.historicalCount} history, ${res.duplicatesOrSkipped} skipped)"
-                                    } finally {
-                                        isImporting = false
-                                    }
-                                }
-                            }
-                        ) {
-                            Text(if (isImporting) "Importing..." else "Import SMS history")
-                        }
-
-                        TextButton(onClick = { showTester = false }) { Text("Hide") }
-                    }
-                    if (status.isNotEmpty()) Text(status)
-                }
-            }
-        }
-
-        LedgerScreen(
+    if (showHistoryScreen) {
+        HistoryAndRollupsScreen(
             transactions = transactions,
             categoryNamesById = categoryMap,
-            reviewQueue = reviewQueue,
-            onOpenSavingsAndInvestments = {},
-            onTagTransaction = { tx -> activeTxForTagging = tx },
-            onMarkReviewed = { id -> reviewQueue.removeAll { it.id == id } },
-            onEnterByHand = { item ->
-                smsInput = item.preview
-                showTester = true
-                reviewQueue.removeAll { it.id == item.id }
-            }
+            onBackToLedger = { showHistoryScreen = false }
         )
+    } else {
+        Column {
+            if (showTester) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Read: ${if (readSmsGranted) "ON" else "OFF"} · Live: ${if (smsGranted) "ON" else "OFF"} · Alerts: ${if (notifGranted) "ON" else "OFF"}",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            if (!readSmsGranted || !smsGranted || !notifGranted) {
+                                TextButton(onClick = { requestSmsPermissions() }) {
+                                    Text("Grant")
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = lineInput,
+                                onValueChange = { lineInput = it },
+                                label = { Text("My Safaricom / Airtel #") },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true
+                            )
+                            Button(onClick = {
+                                val suffix = HybridTransactionParser.normalizePhoneSuffix(lineInput)
+                                if (suffix == null) {
+                                    status = "Enter a valid 9+ digit phone number"
+                                } else {
+                                    val provider = if (lineInput.trim().startsWith("01") || lineInput.contains("airtel", true)) "AIRTEL" else "MPESA"
+                                    scope.launch {
+                                        dao.upsertOwnLine(OwnLineEntity(suffix, lineInput.trim(), provider))
+                                        status = "Saved own line ending $suffix"
+                                        lineInput = ""
+                                    }
+                                }
+                            }) {
+                                Text("Add")
+                            }
+                        }
+
+                        if (ownLines.isNotEmpty()) {
+                            Text("Own lines: ${ownLines.joinToString { it.rawPhone }}")
+                        }
+
+                        OutlinedTextField(
+                            value = smsInput,
+                            onValueChange = { smsInput = it },
+                            label = { Text("Test paste (1 SMS)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                val raw = smsInput.trim()
+                                if (raw.isEmpty()) return@Button
+                                scope.launch {
+                                    val parsed = HybridTransactionParser.parse(
+                                        providerHint = "MPESA",
+                                        rawBody = raw,
+                                        ownLineSuffixes = ownSuffixes
+                                    )
+                                    if (parsed == null) {
+                                        reviewQueue.add(0, ReviewSmsItem(System.currentTimeMillis(), raw))
+                                        status = "Sent to Needs review"
+                                    } else {
+                                        val ruleCatId = dao.findCategoryForMerchant(parsed.counterparty.lowercase())
+                                        val toSave = if (ruleCatId != null && !parsed.isInternalTransfer) {
+                                            parsed.copy(categoryId = ruleCatId, needsTagging = false, isHistoricalImport = false)
+                                        } else {
+                                            parsed.copy(isHistoricalImport = false)
+                                        }
+                                        val inserted = dao.insertIgnore(toSave)
+                                        status = when {
+                                            inserted == -1L -> "Duplicate ${parsed.txId}"
+                                            parsed.isInternalTransfer -> "Saved SELF-TRANSFER ${parsed.txId} (excluded from Out)"
+                                            else -> "Saved ${parsed.txId}"
+                                        }
+                                        smsInput = ""
+                                    }
+                                }
+                            }) { Text("Parse") }
+
+                            OutlinedButton(
+                                enabled = !isImporting,
+                                onClick = {
+                                    if (!readSmsGranted) {
+                                        requestSmsPermissions()
+                                        status = "Grant READ_SMS first to import inbox history"
+                                        return@OutlinedButton
+                                    }
+                                    scope.launch {
+                                        isImporting = true
+                                        status = "Scanning SMS inbox..."
+                                        try {
+                                            val res = InboxBackfillImporter.importInbox(
+                                                context = context,
+                                                dao = dao,
+                                                ownLineSuffixes = ownSuffixes
+                                            )
+                                            status = "Imported ${res.imported} (${res.historicalCount} history, ${res.duplicatesOrSkipped} skipped)"
+                                        } finally {
+                                            isImporting = false
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(if (isImporting) "Importing..." else "Import SMS history")
+                            }
+
+                            TextButton(onClick = { showTester = false }) { Text("Hide") }
+                        }
+                        if (status.isNotEmpty()) Text(status)
+                    }
+                }
+            }
+
+            LedgerScreen(
+                transactions = transactions,
+                categoryNamesById = categoryMap,
+                reviewQueue = reviewQueue,
+                onOpenSavingsAndInvestments = { showHistoryScreen = true },
+                onTagTransaction = { tx -> activeTxForTagging = tx },
+                onMarkReviewed = { id -> reviewQueue.removeAll { it.id == id } },
+                onEnterByHand = { item ->
+                    smsInput = item.preview
+                    showTester = true
+                    reviewQueue.removeAll { it.id == item.id }
+                }
+            )
+        }
     }
 
     activeTxForTagging?.let { tx ->
@@ -308,11 +320,18 @@ private fun PesaTrackApp(db: AppDatabase) {
             categories = categories,
             onDismiss = { activeTxForTagging = null },
             onSave = { selectedCatId, customTag, isTransfer, rememberMerchant ->
+                val parsedTag = TagParser.parse(customTag)
+                val matchedParentCatId = parsedTag?.let { tag ->
+                    categories.firstOrNull { it.name.equals(tag.parentName, ignoreCase = true) }?.id
+                }
+                val finalCatId = selectedCatId ?: matchedParentCatId
+                val finalCustomTag = parsedTag?.rawFormatted
+
                 scope.launch {
                     dao.saveTag(
                         txId = tx.txId,
-                        categoryId = selectedCatId,
-                        customTag = customTag.trim().ifBlank { null }
+                        categoryId = finalCatId,
+                        customTag = finalCustomTag
                     )
                     if (isTransfer != tx.isInternalTransfer) {
                         dao.setTransferState(
@@ -322,11 +341,11 @@ private fun PesaTrackApp(db: AppDatabase) {
                             groupId = if (isTransfer) "SELF-${tx.txId}" else null
                         )
                     }
-                    if (rememberMerchant && selectedCatId != null && !isTransfer) {
+                    if (rememberMerchant && finalCatId != null && !isTransfer) {
                         dao.upsertMerchantRule(
                             MerchantRuleEntity(
                                 matchKey = tx.counterparty.lowercase(),
-                                categoryId = selectedCatId
+                                categoryId = finalCatId
                             )
                         )
                     }
