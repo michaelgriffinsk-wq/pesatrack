@@ -52,7 +52,11 @@ object InboxBackfillImporter {
             while (cursor.moveToNext()) {
                 val sender = if (addrIdx >= 0) cursor.getString(addrIdx).orEmpty() else ""
                 val body = if (bodyIdx >= 0) cursor.getString(bodyIdx).orEmpty() else ""
-                val smsEpochMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else nowEpochMs
+                val smsEpochMs = if (dateIdx >= 0 && !cursor.isNull(dateIdx)) {
+                    cursor.getLong(dateIdx).takeIf { it > 0L } ?: nowEpochMs
+                } else {
+                    nowEpochMs
+                }
 
                 if (body.isBlank() || !SmsReceiver.looksLikeMoneySms(sender, body)) {
                     skipped++
@@ -74,7 +78,7 @@ object InboxBackfillImporter {
 
                 val isHistorical = (nowEpochMs - parsed.createdAtEpochMs) > RECENT_WINDOW_MS
                 val ruleCatId = if (!parsed.isInternalTransfer && !isHistorical) {
-                    dao.findCategoryForMerchant(parsed.counterparty.lowercase())
+                    dao.findCategoryForMerchant(parsed.counterparty.trim().lowercase())
                 } else {
                     null
                 }
