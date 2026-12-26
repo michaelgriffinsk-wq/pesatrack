@@ -65,4 +65,13 @@ interface TransactionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOwnLine(line: OwnLineEntity)
+
+    @Query("SELECT * FROM daily_balances ORDER BY day_key DESC")
+    fun observeDailyBalances(): Flow<List<DailyBalanceEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyBalance(balance: DailyBalanceEntity)
+
+    @Query("DELETE FROM daily_balances WHERE day_key = :dayKey")
+    suspend fun deleteDailyBalance(dayKey: String)
 }
