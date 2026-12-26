@@ -58,3 +58,11 @@ data class OwnLineEntity(
     val rawPhone: String,
     val provider: String                    // "MPESA" | "AIRTEL"
 )
+
+@Entity(tableName = "daily_balances")
+data class DailyBalanceEntity(
+    @PrimaryKey @ColumnInfo(name = "day_key") val dayKey: String, // "yyyy-MM-dd" in Africa/Nairobi
+    @ColumnInfo(name = "opening_balance_cents") val openingBalanceCents: Long,
+    @ColumnInfo(name = "is_manual_override") val isManualOverride: Boolean = true
+)
+
