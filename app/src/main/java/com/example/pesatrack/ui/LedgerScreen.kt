@@ -12,13 +12,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -28,22 +29,31 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.pesatrack.data.DailyBalanceEntity
 import com.example.pesatrack.data.TransactionEntity
+import com.example.pesatrack.query.GeminiSpendClient
+import com.example.pesatrack.query.SpendQueryEngine
+import kotlinx.coroutines.launch
+import java.math.BigDecimal
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,15 +76,27 @@ data class ReviewSmsItem(
 fun LedgerScreen(
     transactions: List<TransactionEntity>,
     categoryNamesById: Map<Long, String>,
+    dailyBalancesByDay: Map<String, DailyBalanceEntity>,
     reviewQueue: List<ReviewSmsItem>,
     onOpenSavingsAndInvestments: () -> Unit,
     onTagTransaction: (TransactionEntity) -> Unit,
+    onSaveOpeningBalance: (dayKey: String, amountCents: Long) -> Unit,
+    onClearOpeningBalance: (dayKey: String) -> Unit,
     onMarkReviewed: (Long) -> Unit,
     onEnterByHand: (ReviewSmsItem) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var selectedFilter by remember { mutableStateOf("All") }
     var savingsOnly by remember { mutableStateOf(false) }
     val filters = listOf("All", "Money out", "Money in", "Transfers", "Needs review", "History")
+
+    var questionInput by remember { mutableStateOf("") }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var showApiKeyField by remember { mutableStateOf(false) }
+    var qaAnswer by remember { mutableStateOf<String?>(null) }
+    var isAsking by remember { mutableStateOf(false) }
+
+    var editingBalanceDay by remember { mutableStateOf<DayGroup?>(null) }
 
     val nairobiZone = remember { TimeZone.getTimeZone("Africa/Nairobi") }
     val dayKeyFormatter = remember {
@@ -118,7 +140,7 @@ fun LedgerScreen(
         }
     }
 
-    val groupedByDay = remember(filteredTx) {
+    val groupedByDay = remember(filteredTx, transactions, dailyBalancesByDay) {
         filteredTx
             .groupBy { dayKeyFormatter.format(Date(it.createdAtEpochMs)) }
             .map { (key, items) ->
@@ -126,12 +148,19 @@ fun LedgerScreen(
                 val dayIn = items.filter { it.direction == "IN" }.sumOf { it.amountCents }
                 val dayOut = items.filter { it.direction == "OUT" && !it.isInternalTransfer }.sumOf { it.amountCents }
                 val dayLoss = items.sumOf { it.feeCents }
+                val (openingCents, isManual) = SpendQueryEngine.resolveOpeningBalanceCents(
+                    targetDayKey = key,
+                    transactions = transactions,
+                    overridesByDay = dailyBalancesByDay
+                )
                 DayGroup(
                     key = key,
                     label = dayLabelFormatter.format(sampleDate),
                     inCents = dayIn,
                     outCents = dayOut,
                     lossCents = dayLoss,
+                    openingBalanceCents = openingCents,
+                    isManualOpening = isManual,
                     transactions = items
                 )
             }
@@ -161,16 +190,11 @@ fun LedgerScreen(
                         )
                         Text("Africa/Nairobi • Local DB", style = MaterialTheme.typography.bodySmall, color = MutedText)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                savingsOnly = !savingsOnly
-                                onOpenSavingsAndInvestments()
-                            },
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(if (savingsOnly) "All" else "S&I")
-                        }
+                    OutlinedButton(
+                        onClick = { onOpenSavingsAndInvestments() },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("History & Rollups")
                     }
                 }
             }
@@ -182,6 +206,83 @@ fun LedgerScreen(
                     lossCents = todayLoss,
                     count = todayTx.size
                 )
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CardSurface),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Ask your spend", fontWeight = FontWeight.SemiBold)
+                            TextButton(onClick = { showApiKeyField = !showApiKeyField }) {
+                                Text(if (showApiKeyField) "Hide key" else "API key")
+                            }
+                        }
+
+                        if (showApiKeyField) {
+                            OutlinedTextField(
+                                value = apiKeyInput,
+                                onValueChange = { apiKeyInput = it },
+                                label = { Text("Gemini API key (optional, blank = offline)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = questionInput,
+                                onValueChange = { questionInput = it },
+                                placeholder = { Text("e.g. eating out this month?") },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true
+                            )
+                            Button(
+                                enabled = !isAsking && questionInput.isNotBlank(),
+                                onClick = {
+                                    val q = questionInput.trim()
+                                    val snapshot = SpendQueryEngine.buildSnapshot(
+                                        question = q,
+                                        transactions = transactions,
+                                        categoryNamesById = categoryNamesById
+                                    )
+                                    scope.launch {
+                                        isAsking = true
+                                        try {
+                                            qaAnswer = GeminiSpendClient.ask(q, snapshot, apiKeyInput)
+                                        } finally {
+                                            isAsking = false
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SageAccent)
+                            ) {
+                                Text(if (isAsking) "..." else "Ask")
+                            }
+                        }
+
+                        qaAnswer?.let { answer ->
+                            Surface(color = Color(0xFFF0F3EE), shape = RoundedCornerShape(10.dp)) {
+                                Text(
+                                    text = answer,
+                                    modifier = Modifier.padding(10.dp),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             if (needsTagging.isNotEmpty() && !savingsOnly) {
@@ -228,23 +329,6 @@ fun LedgerScreen(
                 }
             }
 
-            if (todayTx.isNotEmpty() && !savingsOnly) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Today's transactions", fontWeight = FontWeight.SemiBold)
-                        todayTx.forEach { tx ->
-                            TransactionLedgerRow(
-                                tx = tx,
-                                categoryLabel = tx.customTag?.takeIf { it.isNotBlank() }
-                                    ?: tx.categoryId?.let { categoryNamesById[it] }
-                                    ?: "Tag",
-                                onClick = { onTagTransaction(tx) }
-                            )
-                        }
-                    }
-                }
-            }
-
             item {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -274,17 +358,38 @@ fun LedgerScreen(
                             .fillMaxWidth()
                             .clickable { collapsedDays[group.key] = !isCollapsed }
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = "${if (isCollapsed) "▸" else "▾"} ${group.label}",
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${if (isCollapsed) "▸" else "▾"} ${group.label}",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Surface(
+                                    color = Color(0xFFFFFFFF),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clickable { editingBalanceDay = group }
+                                ) {
+                                    val openLabel = group.openingBalanceCents?.let { cents ->
+                                        val tag = if (group.isManualOpening) "manual" else "auto"
+                                        "Open ${formatKes(cents)} ($tag)"
+                                    } ?: "Set opening bal"
+                                    Text(
+                                        text = openLabel,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SageAccent
+                                    )
+                                }
+                            }
                             Text(
                                 text = "In ${formatKes(group.inCents)} · Out ${formatKes(group.outCents)} · Loss ${formatKes(group.lossCents)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -338,6 +443,82 @@ fun LedgerScreen(
             }
         }
     }
+
+    editingBalanceDay?.let { group ->
+        OpeningBalanceDialog(
+            dayLabel = group.label,
+            initialCents = group.openingBalanceCents,
+            hasManualOverride = group.isManualOpening,
+            onDismiss = { editingBalanceDay = null },
+            onSave = { cents ->
+                onSaveOpeningBalance(group.key, cents)
+                editingBalanceDay = null
+            },
+            onResetAuto = {
+                onClearOpeningBalance(group.key)
+                editingBalanceDay = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun OpeningBalanceDialog(
+    dayLabel: String,
+    initialCents: Long?,
+    hasManualOverride: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Long) -> Unit,
+    onResetAuto: () -> Unit
+) {
+    var amountText by remember(dayLabel) {
+        mutableStateOf(initialCents?.let { "%.2f".format(it / 100.0) }.orEmpty())
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Opening Balance · $dayLabel") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Overrides the auto-seeded balance from the previous day's latest SMS.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedText
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("KES amount") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val bd = amountText.replace(",", "").trim().toBigDecimalOrNull() ?: return@Button
+                    val cents = bd.multiply(BigDecimal(100)).longValueExact()
+                    onSave(cents)
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            Row {
+                if (hasManualOverride) {
+                    TextButton(onClick = onResetAuto) {
+                        Text("Use auto")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        }
+    )
 }
 
 private data class DayGroup(
@@ -346,6 +527,8 @@ private data class DayGroup(
     val inCents: Long,
     val outCents: Long,
     val lossCents: Long,
+    val openingBalanceCents: Long?,
+    val isManualOpening: Boolean,
     val transactions: List<TransactionEntity>
 )
 
