@@ -14,17 +14,39 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions ORDER BY created_at_epoch_ms DESC")
     fun observeAll(): Flow<List<TransactionEntity>>
 
-    @Query("SELECT * FROM transactions WHERE needs_tagging = 1 ORDER BY created_at_epoch_ms DESC")
-    fun observeUntagged(): Flow<List<TransactionEntity>>
-
-    @Query("UPDATE transactions SET category_id = :categoryId, needs_tagging = 0 WHERE tx_id = :txId")
-    suspend fun tagTransaction(txId: String, categoryId: Long)
-
-    @Query("SELECT COALESCE(SUM(amount_cents), 0) FROM transactions WHERE direction = 'OUT' AND created_at_epoch_ms >= :sinceEpochMs")
+    @Query("""
+        SELECT COALESCE(SUM(amount_cents), 0)
+        FROM transactions
+        WHERE direction = 'OUT'
+          AND is_internal_transfer = 0
+          AND created_at_epoch_ms >= :sinceEpochMs
+    """)
     fun observeTotalSpentSince(sinceEpochMs: Long): Flow<Long>
 
-    @Query("SELECT COALESCE(SUM(fee_cents), 0) FROM transactions WHERE created_at_epoch_ms >= :sinceEpochMs")
+    @Query("""
+        SELECT COALESCE(SUM(fee_cents), 0)
+        FROM transactions
+        WHERE created_at_epoch_ms >= :sinceEpochMs
+    """)
     fun observeTotalFeesSince(sinceEpochMs: Long): Flow<Long>
+
+    @Query("""
+        UPDATE transactions
+        SET category_id = :categoryId,
+            custom_tag = :customTag,
+            needs_tagging = 0
+        WHERE tx_id = :txId
+    """)
+    suspend fun saveTag(txId: String, categoryId: Long?, customTag: String?)
+
+    @Query("""
+        UPDATE transactions
+        SET direction = :direction,
+            is_internal_transfer = :isTransfer,
+            transfer_group_id = :groupId
+        WHERE tx_id = :txId
+    """)
+    suspend fun setTransferState(txId: String, direction: String, isTransfer: Boolean, groupId: String?)
 
     @Query("SELECT * FROM categories ORDER BY name ASC")
     fun observeCategories(): Flow<List<CategoryEntity>>
@@ -37,4 +59,10 @@ interface TransactionDao {
 
     @Query("SELECT category_id FROM merchant_rules WHERE match_key = :normalizedKey LIMIT 1")
     suspend fun findCategoryForMerchant(normalizedKey: String): Long?
+
+    @Query("SELECT * FROM own_lines")
+    fun observeOwnLines(): Flow<List<OwnLineEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOwnLine(line: OwnLineEntity)
 }
