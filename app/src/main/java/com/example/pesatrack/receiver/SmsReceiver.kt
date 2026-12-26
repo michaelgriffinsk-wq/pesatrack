@@ -86,6 +86,7 @@ class SmsReceiver : BroadcastReceiver() {
         val b = body.uppercase()
         val knownSender = s.contains("MPESA") || s.contains("M-PESA") || s.contains("AIRTEL") || s.contains("SAFARICOM")
         val moneyCue = b.contains("CONFIRMED") || b.contains("MPESA ID") || b.contains("TRANSACTION COST") ||
+            (b.contains("BOUGHT") && b.contains("AIRTIME")) ||
             (b.contains("KSH") && (b.contains("SENT TO") || b.contains("PAID TO") || b.contains("RECEIVED") || b.contains("BUNDLE")))
         return knownSender || moneyCue
     }
