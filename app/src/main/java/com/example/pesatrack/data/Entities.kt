@@ -17,7 +17,7 @@ data class TransactionEntity(
     @ColumnInfo(name = "tx_id") val txId: String,
     val provider: String,                                    // "MPESA" | "AIRTEL"
     val direction: String,                                   // "IN" | "OUT" | "TRANSFER_OUT" | "UNKNOWN"
-    val channel: String = "UNKNOWN",                         // "SEND" | "PAYBILL" | "TILL" | "BUNDLE" | "AIRTEL" | "BANK" | "UNKNOWN"
+    val channel: String = "UNKNOWN",                         // "SEND" | "PAYBILL" | "TILL" | "BUNDLE" | "AIRTIME" | "BANK" | "UNKNOWN"
     @ColumnInfo(name = "amount_cents") val amountCents: Long,
     @ColumnInfo(name = "fee_cents") val feeCents: Long = 0L,
     val counterparty: String,
@@ -27,6 +27,7 @@ data class TransactionEntity(
     @ColumnInfo(name = "is_internal_transfer") val isInternalTransfer: Boolean = false,
     @ColumnInfo(name = "transfer_group_id") val transferGroupId: String? = null,
     @ColumnInfo(name = "needs_tagging") val needsTagging: Boolean = true,
+    @ColumnInfo(name = "is_historical_import") val isHistoricalImport: Boolean = false,
     @ColumnInfo(name = "raw_body_hash") val rawBodyHash: String,
     @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long
 )
