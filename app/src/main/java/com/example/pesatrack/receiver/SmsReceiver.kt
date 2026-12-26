@@ -81,16 +81,6 @@ class SmsReceiver : BroadcastReceiver() {
         }
     }
 
-    internal fun looksLikeMoneySms(sender: String, body: String): Boolean {
-        val s = sender.uppercase()
-        val b = body.uppercase()
-        val knownSender = s.contains("MPESA") || s.contains("M-PESA") || s.contains("AIRTEL") || s.contains("SAFARICOM")
-        val moneyCue = b.contains("CONFIRMED") || b.contains("MPESA ID") || b.contains("TRANSACTION COST") ||
-            (b.contains("BOUGHT") && b.contains("AIRTIME")) ||
-            (b.contains("KSH") && (b.contains("SENT TO") || b.contains("PAID TO") || b.contains("RECEIVED") || b.contains("BUNDLE")))
-        return knownSender || moneyCue
-    }
-
     private fun notifyCaptured(context: Context, txId: String, title: String, body: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -130,5 +120,17 @@ class SmsReceiver : BroadcastReceiver() {
             .build()
 
         NotificationManagerCompat.from(context).notify(txId.hashCode(), notification)
+    }
+
+    companion object {
+        internal fun looksLikeMoneySms(sender: String, body: String): Boolean {
+            val s = sender.uppercase()
+            val b = body.uppercase()
+            val knownSender = s.contains("MPESA") || s.contains("M-PESA") || s.contains("AIRTEL") || s.contains("SAFARICOM")
+            val moneyCue = b.contains("CONFIRMED") || b.contains("MPESA ID") || b.contains("TRANSACTION COST") ||
+                (b.contains("BOUGHT") && b.contains("AIRTIME")) ||
+                (b.contains("KSH") && (b.contains("SENT TO") || b.contains("PAID TO") || b.contains("RECEIVED") || b.contains("BUNDLE")))
+            return knownSender || moneyCue
+        }
     }
 }
