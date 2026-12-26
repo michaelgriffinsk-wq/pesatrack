@@ -60,9 +60,9 @@ class SmsReceiver : BroadcastReceiver() {
                     }
 
                     val toSave = if (ruleCatId != null) {
-                        parsed.copy(categoryId = ruleCatId, needsTagging = false)
+                        parsed.copy(categoryId = ruleCatId, needsTagging = false, isHistoricalImport = false)
                     } else {
-                        parsed
+                        parsed.copy(isHistoricalImport = false)
                     }
 
                     val insertedRowId = dao.insertIgnore(toSave)
@@ -81,7 +81,7 @@ class SmsReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun looksLikeMoneySms(sender: String, body: String): Boolean {
+    internal fun looksLikeMoneySms(sender: String, body: String): Boolean {
         val s = sender.uppercase()
         val b = body.uppercase()
         val knownSender = s.contains("MPESA") || s.contains("M-PESA") || s.contains("AIRTEL") || s.contains("SAFARICOM")
