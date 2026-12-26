@@ -21,6 +21,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.pesatrack.data.AppDatabase
 import com.example.pesatrack.data.CategoryEntity
+import com.example.pesatrack.data.InboxBackfillImporter
 import com.example.pesatrack.data.MerchantRuleEntity
 import com.example.pesatrack.data.OwnLineEntity
 import com.example.pesatrack.data.TransactionEntity
@@ -72,6 +74,12 @@ private fun PesaTrackApp(db: AppDatabase) {
     val categoryMap = remember(categories) { categories.associate { it.id to it.name } }
     val ownSuffixes = remember(ownLines) { ownLines.map { it.normalizedSuffix }.toSet() }
 
+    var readSmsGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
     var smsGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
@@ -92,6 +100,9 @@ private fun PesaTrackApp(db: AppDatabase) {
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
+        readSmsGranted = result[Manifest.permission.READ_SMS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
+                PackageManager.PERMISSION_GRANTED
         smsGranted = result[Manifest.permission.RECEIVE_SMS] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
                 PackageManager.PERMISSION_GRANTED
@@ -106,6 +117,7 @@ private fun PesaTrackApp(db: AppDatabase) {
 
     fun requestSmsPermissions() {
         val perms = buildList {
+            add(Manifest.permission.READ_SMS)
             add(Manifest.permission.RECEIVE_SMS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
@@ -115,6 +127,7 @@ private fun PesaTrackApp(db: AppDatabase) {
     }
 
     var showTester by remember { mutableStateOf(true) }
+    var isImporting by remember { mutableStateOf(false) }
     var smsInput by remember { mutableStateOf("") }
     var lineInput by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
@@ -137,7 +150,7 @@ private fun PesaTrackApp(db: AppDatabase) {
             dao.insertCategory(CategoryEntity(name = name))
         }
 
-        if (!smsGranted || !notifGranted) {
+        if (!readSmsGranted || !smsGranted || !notifGranted) {
             requestSmsPermissions()
         }
     }
@@ -159,10 +172,10 @@ private fun PesaTrackApp(db: AppDatabase) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "SMS: ${if (smsGranted) "ON" else "OFF"} · Alerts: ${if (notifGranted) "ON" else "OFF"}",
+                            text = "Read: ${if (readSmsGranted) "ON" else "OFF"} · Live: ${if (smsGranted) "ON" else "OFF"} · Alerts: ${if (notifGranted) "ON" else "OFF"}",
                             style = MaterialTheme.typography.labelMedium
                         )
-                        if (!smsGranted || !notifGranted) {
+                        if (!readSmsGranted || !smsGranted || !notifGranted) {
                             TextButton(onClick = { requestSmsPermissions() }) {
                                 Text("Grant")
                             }
@@ -225,9 +238,9 @@ private fun PesaTrackApp(db: AppDatabase) {
                                 } else {
                                     val ruleCatId = dao.findCategoryForMerchant(parsed.counterparty.lowercase())
                                     val toSave = if (ruleCatId != null && !parsed.isInternalTransfer) {
-                                        parsed.copy(categoryId = ruleCatId, needsTagging = false)
+                                        parsed.copy(categoryId = ruleCatId, needsTagging = false, isHistoricalImport = false)
                                     } else {
-                                        parsed
+                                        parsed.copy(isHistoricalImport = false)
                                     }
                                     val inserted = dao.insertIgnore(toSave)
                                     status = when {
@@ -239,6 +252,34 @@ private fun PesaTrackApp(db: AppDatabase) {
                                 }
                             }
                         }) { Text("Parse") }
+
+                        OutlinedButton(
+                            enabled = !isImporting,
+                            onClick = {
+                                if (!readSmsGranted) {
+                                    requestSmsPermissions()
+                                    status = "Grant READ_SMS first to import inbox history"
+                                    return@OutlinedButton
+                                }
+                                scope.launch {
+                                    isImporting = true
+                                    status = "Scanning SMS inbox..."
+                                    try {
+                                        val res = InboxBackfillImporter.importInbox(
+                                            context = context,
+                                            dao = dao,
+                                            ownLineSuffixes = ownSuffixes
+                                        )
+                                        status = "Imported ${res.imported} (${res.historicalCount} history, ${res.duplicatesOrSkipped} skipped)"
+                                    } finally {
+                                        isImporting = false
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(if (isImporting) "Importing..." else "Import SMS history")
+                        }
+
                         TextButton(onClick = { showTester = false }) { Text("Hide") }
                     }
                     if (status.isNotEmpty()) Text(status)
