@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -73,7 +74,7 @@ fun LedgerScreen(
 ) {
     var selectedFilter by remember { mutableStateOf("All") }
     var savingsOnly by remember { mutableStateOf(false) }
-    val filters = listOf("All", "Money out", "Money in", "Transfers", "Needs review")
+    val filters = listOf("All", "Money out", "Money in", "Transfers", "Needs review", "History")
 
     val nairobiZone = remember { TimeZone.getTimeZone("Africa/Nairobi") }
     val dayKeyFormatter = remember {
@@ -92,6 +93,10 @@ fun LedgerScreen(
     val todayOut = todayTx.filter { it.direction == "OUT" && !it.isInternalTransfer }.sumOf { it.amountCents }
     val todayLoss = todayTx.sumOf { it.feeCents }
 
+    val needsTagging = remember(transactions) {
+        transactions.filter { it.needsTagging && !it.isHistoricalImport }
+    }
+
     val baseList = remember(transactions, categoryNamesById, savingsOnly) {
         if (!savingsOnly) transactions
         else transactions.filter { tx ->
@@ -107,7 +112,8 @@ fun LedgerScreen(
             "Money out" -> baseList.filter { it.direction == "OUT" && !it.isInternalTransfer }
             "Money in" -> baseList.filter { it.direction == "IN" }
             "Transfers" -> baseList.filter { it.isInternalTransfer || it.direction == "TRANSFER_OUT" }
-            "Needs review" -> baseList.filter { it.needsTagging || it.direction == "UNKNOWN" }
+            "Needs review" -> baseList.filter { (it.needsTagging && !it.isHistoricalImport) || it.direction == "UNKNOWN" }
+            "History" -> baseList.filter { it.isHistoricalImport }
             else -> baseList
         }
     }
@@ -176,6 +182,50 @@ fun LedgerScreen(
                     lossCents = todayLoss,
                     count = todayTx.size
                 )
+            }
+
+            if (needsTagging.isNotEmpty() && !savingsOnly) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Needs tagging", fontWeight = FontWeight.SemiBold)
+                                Surface(color = Color(0xFFE8ECE5), shape = RoundedCornerShape(999.dp)) {
+                                    Text(
+                                        "${needsTagging.size}",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                            Text("History imports stay quiet", style = MaterialTheme.typography.bodySmall, color = MutedText)
+                        }
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            needsTagging.take(8).forEach { tx ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = CardSurface),
+                                    modifier = Modifier
+                                        .width(176.dp)
+                                        .clickable { onTagTransaction(tx) }
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(tx.counterparty, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                        Text(formatKes(tx.amountCents), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("Tap to tag ->", style = MaterialTheme.typography.labelMedium, color = SageAccent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (todayTx.isNotEmpty() && !savingsOnly) {
@@ -254,7 +304,7 @@ fun LedgerScreen(
                                     tx = tx,
                                     categoryLabel = tx.customTag?.takeIf { it.isNotBlank() }
                                         ?: tx.categoryId?.let { categoryNamesById[it] }
-                                        ?: "Tag",
+                                        ?: if (tx.isHistoricalImport) "History" else "Tag",
                                     onClick = { onTagTransaction(tx) }
                                 )
                             }
@@ -401,7 +451,7 @@ private fun TransactionLedgerRow(
                 Text(
                     text = categoryLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (tx.needsTagging) SageAccent else MutedText
+                    color = if (tx.needsTagging && !tx.isHistoricalImport) SageAccent else MutedText
                 )
             }
         }
