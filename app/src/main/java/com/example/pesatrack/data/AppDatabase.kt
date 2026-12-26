@@ -10,16 +10,18 @@ import androidx.room.RoomDatabase
         TransactionEntity::class,
         CategoryEntity::class,
         MerchantRuleEntity::class,
-        OwnLineEntity::class
+        OwnLineEntity::class,
+        DailyBalanceEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun transactionDao(): TransactionDao
 
     companion object {
-        @Volatile private var INSTANCE: AppDatabase? = null
+        @Volatile
+        private var INSTANCE: AppDatabase? = null
 
         fun getInstance(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
