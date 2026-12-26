@@ -3,15 +3,22 @@ package com.example.pesatrack
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,10 +28,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.pesatrack.data.AppDatabase
 import com.example.pesatrack.data.CategoryEntity
+import com.example.pesatrack.data.MerchantRuleEntity
+import com.example.pesatrack.data.OwnLineEntity
+import com.example.pesatrack.data.TransactionEntity
 import com.example.pesatrack.parser.HybridTransactionParser
 import com.example.pesatrack.ui.LedgerScreen
 import com.example.pesatrack.ui.ReviewSmsItem
@@ -48,23 +59,78 @@ private fun PesaTrackApp(db: AppDatabase) {
 
     val transactions by dao.observeAll().collectAsState(initial = emptyList())
     val categories by dao.observeCategories().collectAsState(initial = emptyList())
+    val ownLines by dao.observeOwnLines().collectAsState(initial = emptyList())
     val categoryMap = remember(categories) { categories.associate { it.id to it.name } }
+    val ownSuffixes = remember(ownLines) { ownLines.map { it.normalizedSuffix }.toSet() }
 
     var showTester by remember { mutableStateOf(true) }
     var smsInput by remember { mutableStateOf("") }
+    var lineInput by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     val reviewQueue = remember { mutableStateListOf<ReviewSmsItem>() }
 
+    var activeTxForTagging by remember { mutableStateOf<TransactionEntity?>(null) }
+
     LaunchedEffect(Unit) {
-        listOf("Groceries", "Transport", "Family", "Bills", "Eating out", "Airtime & data", "Fuel").forEach { name ->
+        listOf(
+            "Savings",
+            "Investments",
+            "Groceries",
+            "Transport",
+            "Family",
+            "Bills",
+            "Eating out",
+            "Airtime & data",
+            "Fuel"
+        ).forEach { name ->
             dao.insertCategory(CategoryEntity(name = name))
         }
     }
 
     Column {
         if (showTester) {
-            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = lineInput,
+                            onValueChange = { lineInput = it },
+                            label = { Text("My Safaricom / Airtel #") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        Button(onClick = {
+                            val suffix = HybridTransactionParser.normalizePhoneSuffix(lineInput)
+                            if (suffix == null) {
+                                status = "Enter a valid 9+ digit phone number"
+                            } else {
+                                val provider = if (lineInput.trim().startsWith("01") || lineInput.contains("airtel", true)) "AIRTEL" else "MPESA"
+                                scope.launch {
+                                    dao.upsertOwnLine(OwnLineEntity(suffix, lineInput.trim(), provider))
+                                    status = "Saved own line ending $suffix"
+                                    lineInput = ""
+                                }
+                            }
+                        }) {
+                            Text("Add")
+                        }
+                    }
+
+                    if (ownLines.isNotEmpty()) {
+                        Text("Own lines: ${ownLines.joinToString { it.rawPhone }}")
+                    }
+
                     OutlinedTextField(
                         value = smsInput,
                         onValueChange = { smsInput = it },
@@ -77,24 +143,32 @@ private fun PesaTrackApp(db: AppDatabase) {
                             val raw = smsInput.trim()
                             if (raw.isEmpty()) return@Button
                             scope.launch {
-                                val parsed = HybridTransactionParser.parse("MPESA", raw)
+                                val parsed = HybridTransactionParser.parse(
+                                    providerHint = "MPESA",
+                                    rawBody = raw,
+                                    ownLineSuffixes = ownSuffixes
+                                )
                                 if (parsed == null) {
                                     reviewQueue.add(0, ReviewSmsItem(System.currentTimeMillis(), raw))
                                     status = "Sent to Needs review"
                                 } else {
                                     val ruleCatId = dao.findCategoryForMerchant(parsed.counterparty.lowercase())
-                                    val toSave = if (ruleCatId != null) {
+                                    val toSave = if (ruleCatId != null && !parsed.isInternalTransfer) {
                                         parsed.copy(categoryId = ruleCatId, needsTagging = false)
                                     } else {
                                         parsed
                                     }
                                     val inserted = dao.insertIgnore(toSave)
-                                    status = if (inserted == -1L) "Duplicate ${parsed.txId}" else "Saved ${parsed.txId}"
+                                    status = when {
+                                        inserted == -1L -> "Duplicate ${parsed.txId}"
+                                        parsed.isInternalTransfer -> "Saved SELF-TRANSFER ${parsed.txId} (excluded from Out)"
+                                        else -> "Saved ${parsed.txId}"
+                                    }
                                     smsInput = ""
                                 }
                             }
                         }) { Text("Parse") }
-                        Button(onClick = { showTester = false }) { Text("Hide") }
+                        TextButton(onClick = { showTester = false }) { Text("Hide") }
                     }
                     if (status.isNotEmpty()) Text(status)
                 }
@@ -105,11 +179,8 @@ private fun PesaTrackApp(db: AppDatabase) {
             transactions = transactions,
             categoryNamesById = categoryMap,
             reviewQueue = reviewQueue,
-            onOpenInsights = { /* Next: fee-by-channel breakdown sheet */ },
-            onTagTransaction = { tx ->
-                val fallbackId = categories.firstOrNull()?.id ?: return@LedgerScreen
-                scope.launch { dao.tagTransaction(tx.txId, fallbackId) }
-            },
+            onOpenSavingsAndInvestments = {},
+            onTagTransaction = { tx -> activeTxForTagging = tx },
             onMarkReviewed = { id -> reviewQueue.removeAll { it.id == id } },
             onEnterByHand = { item ->
                 smsInput = item.preview
@@ -118,4 +189,112 @@ private fun PesaTrackApp(db: AppDatabase) {
             }
         )
     }
+
+    activeTxForTagging?.let { tx ->
+        TagTransactionDialog(
+            tx = tx,
+            categories = categories,
+            onDismiss = { activeTxForTagging = null },
+            onSave = { selectedCatId, customTag, isTransfer, rememberMerchant ->
+                scope.launch {
+                    dao.saveTag(
+                        txId = tx.txId,
+                        categoryId = selectedCatId,
+                        customTag = customTag.trim().ifBlank { null }
+                    )
+                    if (isTransfer != tx.isInternalTransfer) {
+                        dao.setTransferState(
+                            txId = tx.txId,
+                            direction = if (isTransfer) "TRANSFER_OUT" else if (tx.direction == "TRANSFER_OUT") "OUT" else tx.direction,
+                            isTransfer = isTransfer,
+                            groupId = if (isTransfer) "SELF-${tx.txId}" else null
+                        )
+                    }
+                    if (rememberMerchant && selectedCatId != null && !isTransfer) {
+                        dao.upsertMerchantRule(
+                            MerchantRuleEntity(
+                                matchKey = tx.counterparty.lowercase(),
+                                categoryId = selectedCatId
+                            )
+                        )
+                    }
+                    activeTxForTagging = null
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TagTransactionDialog(
+    tx: TransactionEntity,
+    categories: List<CategoryEntity>,
+    onDismiss: () -> Unit,
+    onSave: (categoryId: Long?, customTag: String, isTransfer: Boolean, rememberMerchant: Boolean) -> Unit
+) {
+    var customTag by remember(tx.txId) { mutableStateOf(tx.customTag.orEmpty()) }
+    var selectedCatId by remember(tx.txId) { mutableStateOf(tx.categoryId) }
+    var isTransfer by remember(tx.txId) { mutableStateOf(tx.isInternalTransfer) }
+    var rememberMerchant by remember(tx.txId) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tag Transaction") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${tx.counterparty} • KES ${"%.2f".format(tx.amountCents / 100.0)}")
+
+                OutlinedTextField(
+                    value = customTag,
+                    onValueChange = { customTag = it },
+                    label = { Text("What was this transaction?") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCatId == cat.id,
+                            onClick = {
+                                selectedCatId = cat.id
+                                if (customTag.isBlank()) customTag = cat.name
+                            },
+                            label = { Text(cat.name) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Self-transfer (exclude from Out)")
+                    Switch(checked = isTransfer, onCheckedChange = { isTransfer = it })
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = rememberMerchant, onCheckedChange = { rememberMerchant = it })
+                    Text("Remember category for this merchant")
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(selectedCatId, customTag, isTransfer, rememberMerchant) }) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
