@@ -1,8 +1,13 @@
 package com.example.pesatrack
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -30,7 +36,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.pesatrack.data.AppDatabase
 import com.example.pesatrack.data.CategoryEntity
 import com.example.pesatrack.data.MerchantRuleEntity
@@ -54,6 +62,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun PesaTrackApp(db: AppDatabase) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dao = remember(db) { db.transactionDao() }
 
@@ -62,6 +71,48 @@ private fun PesaTrackApp(db: AppDatabase) {
     val ownLines by dao.observeOwnLines().collectAsState(initial = emptyList())
     val categoryMap = remember(categories) { categories.associate { it.id to it.name } }
     val ownSuffixes = remember(ownLines) { ownLines.map { it.normalizedSuffix }.toSet() }
+
+    var smsGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var notifGranted by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        smsGranted = result[Manifest.permission.RECEIVE_SMS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
+                PackageManager.PERMISSION_GRANTED
+        notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            result[Manifest.permission.POST_NOTIFICATIONS] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun requestSmsPermissions() {
+        val perms = buildList {
+            add(Manifest.permission.RECEIVE_SMS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+        permissionLauncher.launch(perms)
+    }
 
     var showTester by remember { mutableStateOf(true) }
     var smsInput by remember { mutableStateOf("") }
@@ -85,6 +136,10 @@ private fun PesaTrackApp(db: AppDatabase) {
         ).forEach { name ->
             dao.insertCategory(CategoryEntity(name = name))
         }
+
+        if (!smsGranted || !notifGranted) {
+            requestSmsPermissions()
+        }
     }
 
     Column {
@@ -98,6 +153,22 @@ private fun PesaTrackApp(db: AppDatabase) {
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "SMS: ${if (smsGranted) "ON" else "OFF"} · Alerts: ${if (notifGranted) "ON" else "OFF"}",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        if (!smsGranted || !notifGranted) {
+                            TextButton(onClick = { requestSmsPermissions() }) {
+                                Text("Grant")
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
