@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.pesatrack.data.AppDatabase
 import com.example.pesatrack.data.CategoryEntity
+import com.example.pesatrack.data.DailyBalanceEntity
 import com.example.pesatrack.data.InboxBackfillImporter
 import com.example.pesatrack.data.MerchantRuleEntity
 import com.example.pesatrack.data.OwnLineEntity
@@ -73,8 +74,10 @@ private fun PesaTrackApp(db: AppDatabase) {
     val transactions by dao.observeAll().collectAsState(initial = emptyList())
     val categories by dao.observeCategories().collectAsState(initial = emptyList())
     val ownLines by dao.observeOwnLines().collectAsState(initial = emptyList())
+    val dailyBalances by dao.observeDailyBalances().collectAsState(initial = emptyList())
     val categoryMap = remember(categories) { categories.associate { it.id to it.name } }
     val ownSuffixes = remember(ownLines) { ownLines.map { it.normalizedSuffix }.toSet() }
+    val dailyBalancesByDay = remember(dailyBalances) { dailyBalances.associateBy { it.dayKey } }
 
     var readSmsGranted by remember {
         mutableStateOf(
@@ -301,9 +304,26 @@ private fun PesaTrackApp(db: AppDatabase) {
             LedgerScreen(
                 transactions = transactions,
                 categoryNamesById = categoryMap,
+                dailyBalancesByDay = dailyBalancesByDay,
                 reviewQueue = reviewQueue,
                 onOpenSavingsAndInvestments = { showHistoryScreen = true },
                 onTagTransaction = { tx -> activeTxForTagging = tx },
+                onSaveOpeningBalance = { dayKey, amountCents ->
+                    scope.launch {
+                        dao.upsertDailyBalance(
+                            DailyBalanceEntity(
+                                dayKey = dayKey,
+                                openingBalanceCents = amountCents,
+                                isManualOverride = true
+                            )
+                        )
+                    }
+                },
+                onClearOpeningBalance = { dayKey ->
+                    scope.launch {
+                        dao.deleteDailyBalance(dayKey)
+                    }
+                },
                 onMarkReviewed = { id -> reviewQueue.removeAll { it.id == id } },
                 onEnterByHand = { item ->
                     smsInput = item.preview
