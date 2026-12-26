@@ -1,5 +1,6 @@
 package com.example.pesatrack.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,7 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.pesatrack.data.TransactionEntity
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 private val BgCanvas = Color(0xFFF6F6F2)
 private val CardSurface = Color(0xFFFFFFFF)
@@ -62,28 +66,72 @@ fun LedgerScreen(
     transactions: List<TransactionEntity>,
     categoryNamesById: Map<Long, String>,
     reviewQueue: List<ReviewSmsItem>,
-    onOpenInsights: () -> Unit,
+    onOpenSavingsAndInvestments: () -> Unit,
     onTagTransaction: (TransactionEntity) -> Unit,
     onMarkReviewed: (Long) -> Unit,
     onEnterByHand: (ReviewSmsItem) -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf("All") }
-    val filters = listOf("All", "Money out", "Money in", "Needs review")
+    var savingsOnly by remember { mutableStateOf(false) }
+    val filters = listOf("All", "Money out", "Money in", "Transfers", "Needs review")
 
-    val outCents = transactions.filter { it.direction == "OUT" }.sumOf { it.amountCents }
-    val inCents = transactions.filter { it.direction == "IN" }.sumOf { it.amountCents }
-    val feeCents = transactions.sumOf { it.feeCents }
-    val feePct = if (outCents > 0L) (feeCents.toDouble() / outCents.toDouble()) * 100.0 else 0.0
+    val nairobiZone = remember { TimeZone.getTimeZone("Africa/Nairobi") }
+    val dayKeyFormatter = remember {
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = nairobiZone }
+    }
+    val dayLabelFormatter = remember {
+        SimpleDateFormat("EEE, dd MMM yyyy", Locale.US).apply { timeZone = nairobiZone }
+    }
 
-    val needsTagging = transactions.filter { it.needsTagging }
-    val filteredTx = remember(transactions, selectedFilter) {
-        when (selectedFilter) {
-            "Money out" -> transactions.filter { it.direction == "OUT" }
-            "Money in" -> transactions.filter { it.direction == "IN" }
-            "Needs review" -> transactions.filter { it.needsTagging || it.direction == "UNKNOWN" }
-            else -> transactions
+    val todayKey = remember(nairobiZone) { dayKeyFormatter.format(Date()) }
+    val todayTx = remember(transactions, todayKey) {
+        transactions.filter { dayKeyFormatter.format(Date(it.createdAtEpochMs)) == todayKey }
+    }
+
+    val todayIn = todayTx.filter { it.direction == "IN" }.sumOf { it.amountCents }
+    val todayOut = todayTx.filter { it.direction == "OUT" && !it.isInternalTransfer }.sumOf { it.amountCents }
+    val todayLoss = todayTx.sumOf { it.feeCents }
+
+    val baseList = remember(transactions, categoryNamesById, savingsOnly) {
+        if (!savingsOnly) transactions
+        else transactions.filter { tx ->
+            val catName = tx.categoryId?.let { categoryNamesById[it] }.orEmpty()
+            val tagText = tx.customTag.orEmpty()
+            val combined = "$catName $tagText".lowercase(Locale.US)
+            combined.contains("saving") || combined.contains("invest")
         }
     }
+
+    val filteredTx = remember(baseList, selectedFilter) {
+        when (selectedFilter) {
+            "Money out" -> baseList.filter { it.direction == "OUT" && !it.isInternalTransfer }
+            "Money in" -> baseList.filter { it.direction == "IN" }
+            "Transfers" -> baseList.filter { it.isInternalTransfer || it.direction == "TRANSFER_OUT" }
+            "Needs review" -> baseList.filter { it.needsTagging || it.direction == "UNKNOWN" }
+            else -> baseList
+        }
+    }
+
+    val groupedByDay = remember(filteredTx) {
+        filteredTx
+            .groupBy { dayKeyFormatter.format(Date(it.createdAtEpochMs)) }
+            .map { (key, items) ->
+                val sampleDate = Date(items.first().createdAtEpochMs)
+                val dayIn = items.filter { it.direction == "IN" }.sumOf { it.amountCents }
+                val dayOut = items.filter { it.direction == "OUT" && !it.isInternalTransfer }.sumOf { it.amountCents }
+                val dayLoss = items.sumOf { it.feeCents }
+                DayGroup(
+                    key = key,
+                    label = dayLabelFormatter.format(sampleDate),
+                    inCents = dayIn,
+                    outCents = dayOut,
+                    lossCents = dayLoss,
+                    transactions = items
+                )
+            }
+    }
+
+    val collapsedDays = remember { mutableStateMapOf<String, Boolean>() }
 
     Scaffold(containerColor = BgCanvas) { padding ->
         LazyColumn(
@@ -100,64 +148,48 @@ fun LedgerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Ledger", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-                        Text("Local DB • Synced", style = MaterialTheme.typography.bodySmall, color = MutedText)
+                        Text(
+                            if (savingsOnly) "Savings & Investments" else "Ledger",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text("Africa/Nairobi • Local DB", style = MaterialTheme.typography.bodySmall, color = MutedText)
                     }
-                    OutlinedButton(onClick = onOpenInsights, shape = RoundedCornerShape(12.dp)) {
-                        Text("Insights")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                savingsOnly = !savingsOnly
+                                onOpenSavingsAndInvestments()
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(if (savingsOnly) "All" else "S&I")
+                        }
                     }
                 }
             }
 
             item {
-                HeroSummaryCard(
-                    spentCents = outCents,
-                    feeCents = feeCents,
-                    feePct = feePct,
-                    outCount = transactions.count { it.direction == "OUT" },
-                    inCount = transactions.count { it.direction == "IN" }
+                TodayHeroCard(
+                    inCents = todayIn,
+                    outCents = todayOut,
+                    lossCents = todayLoss,
+                    count = todayTx.size
                 )
             }
 
-            if (needsTagging.isNotEmpty()) {
+            if (todayTx.isNotEmpty() && !savingsOnly) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Needs tagging", fontWeight = FontWeight.SemiBold)
-                                Surface(color = Color(0xFFE8ECE5), shape = RoundedCornerShape(999.dp)) {
-                                    Text(
-                                        "${needsTagging.size}",
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                            Text("Auto-ruled merchants stay quiet", style = MaterialTheme.typography.bodySmall, color = MutedText)
-                        }
-
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            needsTagging.take(8).forEach { tx ->
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = CardSurface),
-                                    modifier = Modifier
-                                        .width(176.dp)
-                                        .clickable { onTagTransaction(tx) }
-                                ) {
-                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(tx.counterparty, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                                        Text(formatKes(tx.amountCents), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                        Text("Tap to tag →", style = MaterialTheme.typography.labelMedium, color = SageAccent)
-                                    }
-                                }
-                            }
+                        Text("Today's transactions", fontWeight = FontWeight.SemiBold)
+                        todayTx.forEach { tx ->
+                            TransactionLedgerRow(
+                                tx = tx,
+                                categoryLabel = tx.customTag?.takeIf { it.isNotBlank() }
+                                    ?: tx.categoryId?.let { categoryNamesById[it] }
+                                    ?: "Tag",
+                                onClick = { onTagTransaction(tx) }
+                            )
                         }
                     }
                 }
@@ -182,12 +214,53 @@ fun LedgerScreen(
                 }
             }
 
-            items(filteredTx, key = { it.txId }) { tx ->
-                TransactionLedgerRow(
-                    tx = tx,
-                    categoryLabel = tx.categoryId?.let { categoryNamesById[it] } ?: "Tag",
-                    onClick = { onTagTransaction(tx) }
-                )
+            groupedByDay.forEach { group ->
+                val isCollapsed = collapsedDays[group.key] ?: (group.key != todayKey)
+                item(key = "header_${group.key}") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFECEEE9)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { collapsedDays[group.key] = !isCollapsed }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${if (isCollapsed) "▸" else "▾"} ${group.label}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "In ${formatKes(group.inCents)} · Out ${formatKes(group.outCents)} · Loss ${formatKes(group.lossCents)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MutedText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                item(key = "body_${group.key}") {
+                    AnimatedVisibility(visible = !isCollapsed) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            group.transactions.forEach { tx ->
+                                TransactionLedgerRow(
+                                    tx = tx,
+                                    categoryLabel = tx.customTag?.takeIf { it.isNotBlank() }
+                                        ?: tx.categoryId?.let { categoryNamesById[it] }
+                                        ?: "Tag",
+                                    onClick = { onTagTransaction(tx) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             items(reviewQueue, key = { it.id }) { item ->
@@ -217,13 +290,21 @@ fun LedgerScreen(
     }
 }
 
+private data class DayGroup(
+    val key: String,
+    val label: String,
+    val inCents: Long,
+    val outCents: Long,
+    val lossCents: Long,
+    val transactions: List<TransactionEntity>
+)
+
 @Composable
-private fun HeroSummaryCard(
-    spentCents: Long,
-    feeCents: Long,
-    feePct: Double,
-    outCount: Int,
-    inCount: Int
+private fun TodayHeroCard(
+    inCents: Long,
+    outCents: Long,
+    lossCents: Long,
+    count: Int
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CardSurface),
@@ -231,29 +312,23 @@ private fun HeroSummaryCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("TODAY", style = MaterialTheme.typography.labelSmall, color = MutedText)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
-                    Text("SPENT", style = MaterialTheme.typography.labelSmall, color = MutedText)
-                    Text(formatKes(spentCents), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("IN", style = MaterialTheme.typography.labelSmall, color = MutedText)
+                    Text(formatKes(inCents), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = SageAccent)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("OUT", style = MaterialTheme.typography.labelSmall, color = MutedText)
+                    Text(formatKes(outCents), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("FEES LOST", style = MaterialTheme.typography.labelSmall, color = MutedText)
-                    Text(formatKes(feeCents), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .background(FeePillBg, RoundedCornerShape(999.dp))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("${"%.1f".format(feePct)}% of spend", style = MaterialTheme.typography.labelSmall, color = FeePillText)
-                    }
+                    Text("LOSS", style = MaterialTheme.typography.labelSmall, color = MutedText)
+                    Text(formatKes(lossCents), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FeePillText)
                 }
             }
             HorizontalDivider(color = Color(0xFFECEEE9))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Out $outCount · In $inCount", style = MaterialTheme.typography.bodySmall, color = MutedText)
-                Text("Room SQLite", style = MaterialTheme.typography.bodySmall, color = MutedText)
-            }
+            Text("$count transactions today (transfers excluded from Out)", style = MaterialTheme.typography.bodySmall, color = MutedText)
         }
     }
 }
@@ -264,7 +339,13 @@ private fun TransactionLedgerRow(
     categoryLabel: String,
     onClick: () -> Unit
 ) {
+    val isTransfer = tx.isInternalTransfer || tx.direction == "TRANSFER_OUT"
     val isIn = tx.direction == "IN"
+    val badgeText = when {
+        isTransfer -> "XFER"
+        isIn -> "IN"
+        else -> "OUT"
+    }
     val sign = if (isIn) "+" else "-"
 
     Card(
@@ -282,11 +363,15 @@ private fun TransactionLedgerRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Surface(
-                color = if (isIn) Color(0xFFE7EFEA) else Color(0xFFEFF1EC),
+                color = when {
+                    isTransfer -> Color(0xFFE8ECE5)
+                    isIn -> Color(0xFFE7EFEA)
+                    else -> Color(0xFFEFF1EC)
+                },
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text(
-                    text = if (isIn) "IN" else "OUT",
+                    text = badgeText,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (isIn) SageAccent else MutedText
@@ -295,14 +380,14 @@ private fun TransactionLedgerRow(
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(tx.counterparty, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${tx.txId} · ${tx.provider}", style = MaterialTheme.typography.bodySmall, color = MutedText)
+                Text("${tx.txId} · ${tx.provider} · ${tx.channel}", style = MaterialTheme.typography.bodySmall, color = MutedText)
                 if (tx.feeCents > 0L) {
                     Box(
                         modifier = Modifier
                             .background(FeePillBg, RoundedCornerShape(6.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("Fee ${formatKes(tx.feeCents)}", style = MaterialTheme.typography.labelSmall, color = FeePillText)
+                        Text("Loss ${formatKes(tx.feeCents)}", style = MaterialTheme.typography.labelSmall, color = FeePillText)
                     }
                 }
             }
