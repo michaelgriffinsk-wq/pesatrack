@@ -19,6 +19,10 @@ object HybridTransactionParser {
         """\b([A-Z0-9]{8,12})\s+Confirmed\.\s+You have received\s+(?:Ksh|KES)\s*$amountPattern\s+from\s+(.+?)\s+on\s+""",
         RegexOption.IGNORE_CASE
     )
+    private val airtimeOut = Regex(
+        """\b([A-Z0-9]{8,12})\s+confirmed\.\s*You bought\s+(?:Ksh|KES)\s*$amountPattern\s+of\s+airtime\s+on\s+\d{1,2}/\d{1,2}/\d{2,4}""",
+        RegexOption.IGNORE_CASE
+    )
     private val interopOut = Regex(
         """(?:Ksh|KES)\s*$amountPattern\s+(?:sent to|paid to)\s+(.+?)\s+on\s+\d{1,2}/\d{1,2}/\d{2,4}""",
         RegexOption.IGNORE_CASE
@@ -49,6 +53,10 @@ object HybridTransactionParser {
     )
     private val dateTimeRegex = Regex(
         """\bon\s+(\d{1,2}/\d{1,2}/\d{2,4})(?:\s+at)?\s+(\d{1,2}:\d{2}(?:\s*[AP]M)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val forAccountRegex = Regex(
+        """^(.+?)\s+for\s+account\s+(.+)$""",
         RegexOption.IGNORE_CASE
     )
 
@@ -149,10 +157,25 @@ object HybridTransactionParser {
         tailTxId: String?,
         epochMs: Long
     ): TransactionEntity? {
+        airtimeOut.find(body)?.let { m ->
+            val cents = extractAmountCents(m.groupValues[2]) ?: return null
+            return entity(
+                txId = m.groupValues[1].uppercase(),
+                provider = provider,
+                direction = "OUT",
+                channel = "AIRTIME",
+                amountCents = cents,
+                feeCents = feeCents,
+                counterparty = "Airtime purchase",
+                balanceCents = balanceCents,
+                body = body,
+                epochMs = epochMs
+            )
+        }
         mpesaConfirmedOut.find(body)?.let { m ->
             val cents = extractAmountCents(m.groupValues[2]) ?: return null
-            val cp = m.groupValues[3].trim()
-            return entity(m.groupValues[1].uppercase(), provider, "OUT", detectChannel(cp, "OUT"), cents, feeCents, cp, balanceCents, body, epochMs)
+            val (cp, ch) = cleanCounterpartyAndChannel(m.groupValues[3].trim(), "OUT")
+            return entity(m.groupValues[1].uppercase(), provider, "OUT", ch, cents, feeCents, cp, balanceCents, body, epochMs)
         }
         mpesaConfirmedIn.find(body)?.let { m ->
             val cents = extractAmountCents(m.groupValues[2]) ?: return null
@@ -162,8 +185,8 @@ object HybridTransactionParser {
         airtelTransId.find(body)?.let { m ->
             val cents = extractAmountCents(m.groupValues[2]) ?: return null
             val dir = if (m.groupValues[3].contains("received", ignoreCase = true)) "IN" else "OUT"
-            val cp = m.groupValues[4].trim()
-            return entity(m.groupValues[1].uppercase(), "AIRTEL", dir, detectChannel(cp, dir), cents, feeCents, cp, balanceCents, body, epochMs)
+            val (cp, ch) = cleanCounterpartyAndChannel(m.groupValues[4].trim(), dir)
+            return entity(m.groupValues[1].uppercase(), "AIRTEL", dir, ch, cents, feeCents, cp, balanceCents, body, epochMs)
         }
         bundleOut.find(body)?.let { m ->
             val cents = extractAmountCents(m.groupValues[1]) ?: return null
@@ -173,8 +196,8 @@ object HybridTransactionParser {
         interopOut.find(body)?.let { m ->
             val cents = extractAmountCents(m.groupValues[1]) ?: return null
             val id = tailTxId ?: "TX-${sha256(body).take(10).uppercase()}"
-            val cp = m.groupValues[2].trim()
-            return entity(id, provider, "OUT", detectChannel(cp, "OUT"), cents, feeCents, cp, balanceCents, body, epochMs)
+            val (cp, ch) = cleanCounterpartyAndChannel(m.groupValues[2].trim(), "OUT")
+            return entity(id, provider, "OUT", ch, cents, feeCents, cp, balanceCents, body, epochMs)
         }
         receivedIn.find(body)?.let { m ->
             val cents = extractAmountCents(m.groupValues[1]) ?: return null
@@ -185,7 +208,25 @@ object HybridTransactionParser {
         return null
     }
 
+    private fun cleanCounterpartyAndChannel(rawCounterparty: String, direction: String): Pair<String, String> {
+        val match = forAccountRegex.find(rawCounterparty)
+        if (match != null) {
+            val merchant = match.groupValues[1].replace(Regex("\\s+"), " ").trim()
+            val account = match.groupValues[2].replace(Regex("\\s+"), " ").trim()
+            val isBundle = "$merchant $account".contains("BUNDLE", ignoreCase = true) ||
+                "$merchant $account".contains("DATA", ignoreCase = true)
+            val label = if (merchant.equals(account, ignoreCase = true)) {
+                merchant
+            } else {
+                "$merchant ($account)"
+            }
+            return label to if (isBundle) "BUNDLE" else "PAYBILL"
+        }
+        return rawCounterparty to detectChannel(rawCounterparty, direction)
+    }
+
     private fun detectChannel(counterparty: String, direction: String): String = when {
+        counterparty.contains("bundle", ignoreCase = true) || counterparty.contains("data", ignoreCase = true) -> "BUNDLE"
         counterparty.contains("account", ignoreCase = true) -> "PAYBILL"
         counterparty.contains("bank", ignoreCase = true) -> "BANK"
         direction == "IN" -> "RECEIVED"
