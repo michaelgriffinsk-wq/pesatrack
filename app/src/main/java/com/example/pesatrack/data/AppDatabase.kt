@@ -9,9 +9,10 @@ import androidx.room.RoomDatabase
     entities = [
         TransactionEntity::class,
         CategoryEntity::class,
-        MerchantRuleEntity::class
+        MerchantRuleEntity::class,
+        OwnLineEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -26,7 +27,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "pesatrack.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
     }
 }
