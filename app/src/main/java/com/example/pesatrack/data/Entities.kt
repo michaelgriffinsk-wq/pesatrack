@@ -1,0 +1,48 @@
+package com.example.pesatrack.data
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "transactions",
+    indices = [
+        Index(value = ["tx_id"], unique = true),
+        Index(value = ["created_at_epoch_ms"])
+    ]
+)
+data class TransactionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "tx_id") val txId: String,
+    val provider: String,                 // "MPESA" | "AIRTEL"
+    val direction: String,                // "IN" | "OUT" | "REVERSAL" | "UNKNOWN"
+    @ColumnInfo(name = "amount_cents") val amountCents: Long,
+    @ColumnInfo(name = "fee_cents") val feeCents: Long = 0L,
+    val counterparty: String,
+    @ColumnInfo(name = "balance_cents") val balanceCents: Long? = null,
+    @ColumnInfo(name = "category_id") val categoryId: Long? = null,
+    @ColumnInfo(name = "needs_tagging") val needsTagging: Boolean = true,
+    @ColumnInfo(name = "raw_body_hash") val rawBodyHash: String,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMs: Long
+)
+
+@Entity(
+    tableName = "categories",
+    indices = [Index(value = ["name"], unique = true)]
+)
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val colorHex: String = "#2E7D32"
+)
+
+@Entity(
+    tableName = "merchant_rules",
+    indices = [Index(value = ["match_key"], unique = true)]
+)
+data class MerchantRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "match_key") val matchKey: String,
+    @ColumnInfo(name = "category_id") val categoryId: Long
+)
