@@ -28,6 +28,11 @@ jobs:
           fi
           chmod +x ./gradlew
 
+      - name: Restore persistent debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > "$HOME/.android/debug.keystore"
+
       - name: Assemble Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
