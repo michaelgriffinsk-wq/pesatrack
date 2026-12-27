@@ -73,7 +73,7 @@ fun HistoryScreen(
     val filtered = remember(transactions, categoryNamesById, startMs, endMs, searchQuery) {
         val needle = searchQuery.trim().lowercase()
         transactions.filter { tx ->
-            if (tx.occurredAtEpochMs !in startMs..endMs) return@filter false
+            if (tx.createdAtEpochMs !in startMs..endMs) return@filter false
             if (needle.isEmpty()) return@filter true
 
             val parsedTag = tx.customTag?.let { TagParser.parse(it) }
@@ -97,7 +97,7 @@ fun HistoryScreen(
 
     val buckets = remember(filtered, granularity) {
         val grouped = filtered.groupBy { tx ->
-            val dt = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zone)
+            val dt = Instant.ofEpochMilli(tx.createdAtEpochMs).atZone(zone)
             when (granularity) {
                 HistoryGranularity.HOUR -> {
                     val key = dt.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH"))
@@ -290,4 +290,3 @@ fun HistoryScreen(
         }
     }
 }
-
