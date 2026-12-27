@@ -19,16 +19,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.pesatrack.ai.GeminiSpendClient
-import com.example.pesatrack.ai.SpendQueryEngine
 import com.example.pesatrack.data.TransactionEntity
-import kotlinx.coroutines.launch
 
 @Composable
 fun AiScreen(
@@ -37,7 +33,6 @@ fun AiScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val prefs = remember(context) {
         context.getSharedPreferences("pesatrack_prefs", Context.MODE_PRIVATE)
     }
@@ -46,7 +41,6 @@ fun AiScreen(
     var showKeyField by remember { mutableStateOf(false) }
     var question by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -76,7 +70,7 @@ fun AiScreen(
                     apiKey = it
                     prefs.edit().putString("gemini_api_key", it.trim()).apply()
                 },
-                label = { Text("Gemini API key (optional, saved locally)") },
+                label = { Text("Gemini API key (saved locally)") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
@@ -85,39 +79,35 @@ fun AiScreen(
         OutlinedTextField(
             value = question,
             onValueChange = { question = it },
-            label = { Text("Ask about your spend (e.g. How much did I spend on eating out this month?)") },
+            label = { Text("Ask about a vendor or category") },
             modifier = Modifier.fillMaxWidth(),
             minLines = 2
         )
 
         Button(
-            enabled = !isLoading && question.isNotBlank(),
+            enabled = question.isNotBlank(),
             onClick = {
-                val q = question.trim()
-                scope.launch {
-                    isLoading = true
-                    try {
-                        val localSummary = SpendQueryEngine.answer(
-                            question = q,
-                            transactions = transactions,
-                            categoryNamesById = categoryNamesById
-                        )
-                        answer = if (apiKey.isBlank()) {
-                            localSummary
-                        } else {
-                            GeminiSpendClient.ask(
-                                apiKey = apiKey.trim(),
-                                question = q,
-                                groundedContext = localSummary
-                            )
-                        }
-                    } finally {
-                        isLoading = false
-                    }
+                val needle = question.trim().lowercase()
+                val matches = transactions.filter { tx ->
+                    val cat = tx.categoryId?.let { categoryNamesById[it] }.orEmpty()
+                    tx.counterparty.lowercase().contains(needle) ||
+                        cat.lowercase().contains(needle) ||
+                        tx.customTag.orEmpty().lowercase().contains(needle)
+                }
+                val outCents = matches
+                    .filter { it.direction == "OUT" && !it.isInternalTransfer }
+                    .sumOf { it.amountCents }
+                val inCents = matches
+                    .filter { it.direction == "IN" && !it.isInternalTransfer }
+                    .sumOf { it.amountCents }
+                answer = buildString {
+                    appendLine("Matches for \"${question.trim()}\": ${matches.size}")
+                    appendLine("Out: KES ${"%,.2f".format(outCents / 100.0)}")
+                    append("In: KES ${"%,.2f".format(inCents / 100.0)}")
                 }
             }
         ) {
-            Text(if (isLoading) "Thinking..." else "Ask")
+            Text("Ask")
         }
 
         if (answer.isNotBlank()) {
