@@ -538,7 +538,7 @@ private fun buildExportLines(
         add("PesaTrack Export (${transactions.size} records)")
         add("==========================================")
         transactions.forEach { tx ->
-            val stamp = formatter.format(Instant.ofEpochMilli(tx.occurredAtEpochMs))
+            val stamp = formatter.format(Instant.ofEpochMilli(tx.createdAtEpochMs))
             val cat = tx.categoryId?.let { categoryMap[it] } ?: "Untagged"
             val tagPart = tx.customTag?.let { " | tag=$it" } ?: ""
             val transferPart = if (tx.isInternalTransfer) " | SELF_TRANSFER" else ""
