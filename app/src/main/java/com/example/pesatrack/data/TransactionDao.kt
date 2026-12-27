@@ -11,6 +11,9 @@ interface TransactionDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(tx: TransactionEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreAll(txs: List<TransactionEntity>): List<Long>
+
     @Query("SELECT * FROM transactions ORDER BY created_at_epoch_ms DESC")
     fun observeAll(): Flow<List<TransactionEntity>>
 
@@ -56,6 +59,9 @@ interface TransactionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMerchantRule(rule: MerchantRuleEntity)
+
+    @Query("SELECT * FROM merchant_rules")
+    suspend fun getAllMerchantRules(): List<MerchantRuleEntity>
 
     @Query("SELECT category_id FROM merchant_rules WHERE match_key = :normalizedKey LIMIT 1")
     suspend fun findCategoryForMerchant(normalizedKey: String): Long?
