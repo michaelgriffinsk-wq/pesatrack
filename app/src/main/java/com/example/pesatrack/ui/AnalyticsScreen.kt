@@ -60,7 +60,7 @@ fun AnalyticsScreen(
         transactions.filter {
             it.direction == "OUT" &&
                 !it.isInternalTransfer &&
-                it.occurredAtEpochMs in startMs..endMs
+                it.createdAtEpochMs in startMs..endMs
         }
     }
 
