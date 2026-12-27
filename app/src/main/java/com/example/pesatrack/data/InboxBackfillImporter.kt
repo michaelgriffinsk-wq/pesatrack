@@ -7,6 +7,7 @@ import com.example.pesatrack.parser.HybridTransactionParser
 import com.example.pesatrack.receiver.SmsReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 data class BackfillResult(
     val scanned: Int,
@@ -18,12 +19,14 @@ data class BackfillResult(
 object InboxBackfillImporter {
 
     private const val RECENT_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
+    private const val BATCH_SIZE = 250
 
     suspend fun importInbox(
         context: Context,
         dao: TransactionDao,
         ownLineSuffixes: Set<String>,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        onProgress: (scanned: Int, imported: Int) -> Unit = { _, _ -> }
     ): BackfillResult = withContext(Dispatchers.IO) {
         val resolver: ContentResolver = context.contentResolver
         val projection = arrayOf(
@@ -33,10 +36,35 @@ object InboxBackfillImporter {
             Telephony.Sms.DATE
         )
 
+        val merchantRulesByKey: Map<String, Long> = dao.getAllMerchantRules()
+            .associate { it.matchKey.trim().lowercase() to it.categoryId }
+
         var scanned = 0
         var imported = 0
         var skipped = 0
         var historicalCount = 0
+
+        val batch = ArrayList<TransactionEntity>(BATCH_SIZE)
+        val batchIsHistorical = BooleanArray(BATCH_SIZE)
+
+        suspend fun flushBatch() {
+            if (batch.isEmpty()) return
+            val toInsert = batch.toList()
+            val histFlags = batchIsHistorical.copyOf(toInsert.size)
+            batch.clear()
+
+            val results = dao.insertIgnoreAll(toInsert)
+            for (i in results.indices) {
+                if (results[i] != -1L) {
+                    imported++
+                    if (histFlags[i]) historicalCount++
+                } else {
+                    skipped++
+                }
+            }
+            withContext(Dispatchers.Main) { onProgress(scanned, imported) }
+            yield()
+        }
 
         resolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
@@ -78,7 +106,7 @@ object InboxBackfillImporter {
 
                 val isHistorical = (nowEpochMs - parsed.createdAtEpochMs) > RECENT_WINDOW_MS
                 val ruleCatId = if (!parsed.isInternalTransfer && !isHistorical) {
-                    dao.findCategoryForMerchant(parsed.counterparty.trim().lowercase())
+                    merchantRulesByKey[parsed.counterparty.trim().lowercase()]
                 } else {
                     null
                 }
@@ -89,15 +117,17 @@ object InboxBackfillImporter {
                     isHistoricalImport = isHistorical
                 )
 
-                val rowId = dao.insertIgnore(toSave)
-                if (rowId != -1L) {
-                    imported++
-                    if (isHistorical) historicalCount++
-                } else {
-                    skipped++
+                val idx = batch.size
+                batch.add(toSave)
+                batchIsHistorical[idx] = isHistorical
+
+                if (batch.size >= BATCH_SIZE) {
+                    flushBatch()
                 }
             }
         }
+
+        flushBatch()
 
         BackfillResult(
             scanned = scanned,
