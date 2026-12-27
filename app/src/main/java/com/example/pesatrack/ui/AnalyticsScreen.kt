@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -30,11 +31,19 @@ import com.example.pesatrack.parser.TagParser
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private data class CategoryBreakdown(
     val parent: String,
     val totalCents: Long,
     val subtags: List<Pair<String, Long>>
+)
+
+private data class AnalyticsComputed(
+    val totalSpendCents: Long,
+    val breakdowns: List<CategoryBreakdown>,
+    val topMerchants: List<Pair<String, Long>>
 )
 
 @Composable
@@ -56,49 +65,64 @@ fun AnalyticsScreen(
         endDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
     }
 
-    val spendTxs = remember(transactions, startMs, endMs) {
-        transactions.filter {
-            it.direction == "OUT" &&
-                !it.isInternalTransfer &&
-                it.createdAtEpochMs in startMs..endMs
-        }
-    }
-
-    val totalSpendCents = remember(spendTxs) { spendTxs.sumOf { it.amountCents } }
-
-    val breakdowns = remember(spendTxs, categoryNamesById) {
-        val grouped = spendTxs.groupBy { tx ->
-            val parsed = tx.customTag?.let { TagParser.parse(it) }
-            parsed?.parentName
-                ?: tx.categoryId?.let { categoryNamesById[it] }
-                ?: "Untagged"
-        }
-        grouped.entries
-            .map { (parent, list) ->
-                val subMap = mutableMapOf<String, Long>()
-                list.forEach { tx ->
-                    val sub = tx.customTag?.let { TagParser.parse(it)?.subTag }
-                    if (!sub.isNullOrBlank()) {
-                        subMap[sub] = (subMap[sub] ?: 0L) + tx.amountCents
-                    }
-                }
-                CategoryBreakdown(
-                    parent = parent,
-                    totalCents = list.sumOf { it.amountCents },
-                    subtags = subMap.entries.sortedByDescending { it.value }.map { it.key to it.value }
-                )
+    val computed by produceState(
+        initialValue = AnalyticsComputed(0L, emptyList(), emptyList()),
+        key1 = transactions,
+        key2 = categoryNamesById,
+        key3 = startMs to endMs
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val spendTxs = transactions.filter {
+                it.direction == "OUT" &&
+                    !it.isInternalTransfer &&
+                    it.createdAtEpochMs in startMs..endMs
             }
-            .sortedByDescending { it.totalCents }
+
+            val totalSpendCents = spendTxs.sumOf { it.amountCents }
+
+            val breakdowns = spendTxs
+                .groupBy { tx ->
+                    val parsed = tx.customTag?.let { TagParser.parse(it) }
+                    parsed?.parentName
+                        ?: tx.categoryId?.let { categoryNamesById[it] }
+                        ?: "Untagged"
+                }
+                .entries
+                .map { (parent, list) ->
+                    val subMap = mutableMapOf<String, Long>()
+                    list.forEach { tx ->
+                        val sub = tx.customTag?.let { TagParser.parse(it)?.subTag }
+                        if (!sub.isNullOrBlank()) {
+                            subMap[sub] = (subMap[sub] ?: 0L) + tx.amountCents
+                        }
+                    }
+                    CategoryBreakdown(
+                        parent = parent,
+                        totalCents = list.sumOf { it.amountCents },
+                        subtags = subMap.entries.sortedByDescending { it.value }.map { it.key to it.value }
+                    )
+                }
+                .sortedByDescending { it.totalCents }
+
+            val topMerchants = spendTxs
+                .groupBy { it.counterparty.ifBlank { "Unknown" } }
+                .mapValues { (_, list) -> list.sumOf { it.amountCents } }
+                .entries
+                .sortedByDescending { it.value }
+                .take(8)
+                .map { it.key to it.value }
+
+            AnalyticsComputed(
+                totalSpendCents = totalSpendCents,
+                breakdowns = breakdowns,
+                topMerchants = topMerchants
+            )
+        }
     }
 
-    val topMerchants = remember(spendTxs) {
-        spendTxs
-            .groupBy { it.counterparty.ifBlank { "Unknown" } }
-            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
-            .entries
-            .sortedByDescending { it.value }
-            .take(8)
-    }
+    val totalSpendCents = computed.totalSpendCents
+    val breakdowns = computed.breakdowns
+    val topMerchants = computed.topMerchants
 
     fun pickDate(initial: LocalDate, onPicked: (LocalDate) -> Unit) {
         DatePickerDialog(
@@ -236,7 +260,7 @@ fun AnalyticsScreen(
             )
         }
 
-        items(topMerchants, key = { it.key }) { (merchant, cents) ->
+        items(topMerchants, key = { it.first }) { (merchant, cents) ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
