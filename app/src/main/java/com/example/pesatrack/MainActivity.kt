@@ -389,7 +389,10 @@ private fun PesaTrackApp(db: AppDatabase) {
                                                     val res = InboxBackfillImporter.importInbox(
                                                         context = context,
                                                         dao = dao,
-                                                        ownLineSuffixes = ownSuffixes
+                                                        ownLineSuffixes = ownSuffixes,
+                                                        onProgress = { scanned, imported ->
+                                                            status = "Importing... scanned $scanned, saved $imported"
+                                                        }
                                                     )
                                                     status = "Imported ${res.imported} (${res.historicalCount} history, ${res.duplicatesOrSkipped} skipped)"
                                                 } finally {
