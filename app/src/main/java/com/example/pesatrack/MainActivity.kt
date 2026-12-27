@@ -51,6 +51,7 @@ import com.example.pesatrack.data.DailyBalanceEntity
 import com.example.pesatrack.data.InboxBackfillImporter
 import com.example.pesatrack.data.MerchantRuleEntity
 import com.example.pesatrack.data.OwnLineEntity
+import com.example.pesatrack.data.SmsRawExporter
 import com.example.pesatrack.data.TransactionEntity
 import com.example.pesatrack.parser.HybridTransactionParser
 import com.example.pesatrack.parser.TagParser
@@ -203,6 +204,34 @@ private fun PesaTrackApp(db: AppDatabase) {
                 "Exported ${transactions.size} records to PDF"
             } catch (e: Exception) {
                 "PDF export failed: ${e.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    val exportRawSmsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (!readSmsGranted) {
+            requestSmsPermissions()
+            status = "Grant READ_SMS first to dump raw SMS history"
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            isImporting = true
+            status = "Exporting raw SMS..."
+            try {
+                val res = SmsRawExporter.exportToTxt(
+                    context = context,
+                    outputUri = uri,
+                    onlyFinancialSenders = false,
+                    onProgress = { count -> status = "Exporting raw SMS... $count messages" }
+                )
+                status = "Dumped ${res.exportedCount} raw SMS (${res.skippedCount} skipped)"
+            } catch (e: Exception) {
+                status = "Raw SMS export failed: ${e.message ?: "unknown error"}"
+            } finally {
+                isImporting = false
             }
         }
     }
@@ -370,6 +399,13 @@ private fun PesaTrackApp(db: AppDatabase) {
                                         }
                                     ) {
                                         Text(if (isImporting) "Importing..." else "Import SMS history")
+                                    }
+
+                                    OutlinedButton(
+                                        enabled = !isImporting,
+                                        onClick = { exportRawSmsLauncher.launch("pesatrack_raw_sms_dump.txt") }
+                                    ) {
+                                        Text("Dump Raw SMS")
                                     }
 
                                     OutlinedButton(
